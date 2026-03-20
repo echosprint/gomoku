@@ -12,6 +12,7 @@ Usage:
     The port is typically /dev/cu.usbserial-* or /dev/cu.usbmodem-*
 """
 
+import math
 import sys
 import time
 
@@ -396,6 +397,54 @@ def draw_x(ser: serial.Serial, z_down: float, row: int, col: int):
     grbl_wait_idle(ser)
 
 
+def draw_win_rect(ser: serial.Serial, z_down: float,
+                  cells: list[tuple[int, int]]):
+    """Draw a thin rectangle around the winning line of cells."""
+    # Compute grid-space centers of first and last cell
+    r0, c0 = cells[0]
+    r1, c1 = cells[-1]
+    x0 = GRID_OX + c0 * CELL + CELL / 2
+    y0 = GRID_OY + r0 * CELL + CELL / 2
+    x1 = GRID_OX + c1 * CELL + CELL / 2
+    y1 = GRID_OY + r1 * CELL + CELL / 2
+
+    # Direction vector along the line
+    dx = x1 - x0
+    dy = y1 - y0
+    length = math.hypot(dx, dy)
+    if length < 0.001:
+        return
+    # Unit vectors: along the line and perpendicular
+    ux, uy = dx / length, dy / length
+    px, py = -uy, ux  # perpendicular
+
+    # Rectangle dimensions
+    half_long = length / 2 + CELL * 0.4   # extend a bit past end cells
+    half_short = CELL * 0.2               # thin width (~3mm)
+
+    # Center of the line
+    mx = (x0 + x1) / 2
+    my = (y0 + y1) / 2
+
+    # Four corners
+    corners = [
+        (mx - ux * half_long + px * half_short,
+         my - uy * half_long + py * half_short),
+        (mx + ux * half_long + px * half_short,
+         my + uy * half_long + py * half_short),
+        (mx + ux * half_long - px * half_short,
+         my + uy * half_long - py * half_short),
+        (mx - ux * half_long - px * half_short,
+         my - uy * half_long - py * half_short),
+    ]
+    # Close the rectangle
+    corners.append(corners[0])
+
+    draw_polyline(ser, z_down, corners)
+    fast_move(ser, 0, 0)
+    grbl_wait_idle(ser)
+
+
 # ─── Board logic ─────────────────────────────────────────────────
 
 def make_board():
@@ -448,6 +497,28 @@ def check_win(board, row: int, col: int, player: str) -> bool:
         if count >= 5:
             return True
     return False
+
+
+def find_win_line(board, row: int, col: int, player: str) -> list[tuple[int, int]] | None:
+    """Return the list of (row, col) cells forming a winning line, or None."""
+    directions = [(0, 1), (1, 0), (1, 1), (1, -1)]
+    for dr, dc in directions:
+        cells = [(row, col)]
+        r, c = row + dr, col + dc
+        while 0 <= r < GRID_N and 0 <= c < GRID_N and board[r][c] == player:
+            cells.append((r, c))
+            r += dr
+            c += dc
+        r, c = row - dr, col - dc
+        while 0 <= r < GRID_N and 0 <= c < GRID_N and board[r][c] == player:
+            cells.append((r, c))
+            r -= dr
+            c -= dc
+        if len(cells) >= 5:
+            # Sort along the direction so cells[0]..cells[-1] are in order
+            cells.sort(key=lambda rc: rc[0] * dc - rc[1] * dr)
+            return cells
+    return None
 
 
 def is_full(board) -> bool:
@@ -827,6 +898,10 @@ def main():
             print_board(board)
             if check_win(board, r, c, 'O'):
                 print("You win! Congratulations!")
+                win_cells = find_win_line(board, r, c, 'O')
+                if win_cells:
+                    print("Drawing win highlight...", flush=True)
+                    draw_win_rect(ser, z_down, win_cells)
                 return
             if is_full(board):
                 print("It's a draw!")
@@ -846,6 +921,10 @@ def main():
             if check_win(board, ai_r, ai_c, 'X'):
                 print_board(board)
                 print("AI wins! Better luck next time.")
+                win_cells = find_win_line(board, ai_r, ai_c, 'X')
+                if win_cells:
+                    print("Drawing win highlight...", flush=True)
+                    draw_win_rect(ser, z_down, win_cells)
                 return
             if is_full(board):
                 print_board(board)
