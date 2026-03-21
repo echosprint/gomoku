@@ -12,6 +12,7 @@ Usage:
     The port is typically /dev/cu.usbserial-* or /dev/cu.usbmodem-*
 """
 
+import argparse
 import math
 import sys
 import time
@@ -325,7 +326,7 @@ def draw_chinese_text(ser: serial.Serial, z_down: float, text: str,
 
 # ─── Grid and marks ─────────────────────────────────────────────
 
-def draw_grid(ser: serial.Serial, z_down: float):
+def draw_grid(ser: serial.Serial, z_down: float, cheerup: bool = False):
     """Draw the 10×10 grid with row (A-J) and column (0-9) labels."""
     print("Drawing grid...")
 
@@ -366,14 +367,15 @@ def draw_grid(ser: serial.Serial, z_down: float):
 
     print()  # newline after progress
 
-    # Draw "乔子兮 加油" below the grid
-    print("  Drawing message...")
-    msg_y = GRID_OY + GRID_SIZE + 5  # 5mm below the grid
-    # Center the text under the grid
-    text = "乔子兮 加油"
-    text_width = 5 * CHAR_CN + 4 * CHAR_CN_GAP  # 5 chars + 4 gaps (space is just a gap)
-    msg_x = GRID_OX + (GRID_SIZE - text_width) / 2
-    draw_chinese_text(ser, z_down, text, msg_x, msg_y)
+    if cheerup:
+        # Draw "乔子兮 加油" below the grid
+        print("  Drawing message...")
+        msg_y = GRID_OY + GRID_SIZE + 5  # 5mm below the grid
+        # Center the text under the grid
+        text = "乔子兮 加油"
+        text_width = 5 * CHAR_CN + 4 * CHAR_CN_GAP  # 5 chars + 4 gaps (space is just a gap)
+        msg_x = GRID_OX + (GRID_SIZE - text_width) / 2
+        draw_chinese_text(ser, z_down, text, msg_x, msg_y)
 
     # Return pen to origin area
     fast_move(ser, 0, 0)
@@ -766,6 +768,16 @@ def ai_move(board) -> tuple[int, int]:
 # ─── Main ────────────────────────────────────────────────────────
 
 def main():
+    parser = argparse.ArgumentParser(description="Gomoku — GRBL Stylus Edition")
+    parser.add_argument('port', nargs='?', default=None, help="Serial port (auto-detect if omitted)")
+    parser.add_argument('-y', '--yes', action='store_true',
+                        help="Auto-confirm all prompts until gameplay starts")
+    parser.add_argument('--cheerup', action='store_true',
+                        help="Draw 乔子兮加油 message below the grid")
+    args = parser.parse_args()
+
+    auto_yes = args.yes
+
     print("=" * 50)
     print("  Five in a Row (Gomoku) — GRBL Stylus Edition")
     print("=" * 50)
@@ -778,7 +790,7 @@ def main():
     print()
 
     # Connect
-    port = sys.argv[1] if len(sys.argv) > 1 else None
+    port = args.port
     if port is None:
         print("Scanning for GRBL device...")
         port = detect_grbl()
@@ -794,55 +806,66 @@ def main():
         grbl_setup(ser)
         print(f"Connected on {port}")
         # Set origin at paper corner
-        input("Position the stylus at the paper corner, press Enter...")
+        if auto_yes:
+            print("(-y) Skipping stylus positioning confirm.")
+        else:
+            input("Position the stylus at the paper corner, press Enter...")
         set_origin(ser)
         print("Origin set.")
 
         # ─── Z calibration ────────────────────────────────────────
         global Z_UP
 
-        print("\n--- Z calibration ---")
-        print("  Z_DOWN = how far to lower pen to touch paper (positive = down)")
-
         z_down = 10.0
-        test_n = 0
-        while True:
-            z_input = input(f"\nEnter Z_DOWN in mm (default {z_down}, positive = down): ").strip()
-            if z_input:
+
+        if auto_yes:
+            print(f"(-y) Using default Z_DOWN={z_down} mm, skipping calibration.")
+        else:
+            print("\n--- Z calibration ---")
+            print("  Z_DOWN = how far to lower pen to touch paper (positive = down)")
+
+            test_n = 0
+            while True:
+                z_input = input(f"\nEnter Z_DOWN in mm (default {z_down}, positive = down): ").strip()
+                if z_input:
+                    try:
+                        z_down = float(z_input)
+                    except ValueError:
+                        print("Not a number, keeping previous value.")
+
+                # Draw test mark in top-left corner margin
+                test_m = 2.0
+                tx = 1 + (test_n % 2) * 5
+                ty = 1 + (test_n // 2) * 5
+                print(f"Z_DOWN={z_down} — drawing test mark...")
+                draw_line(ser, z_down, tx, ty, tx + test_m, ty + test_m)
+                draw_line(ser, z_down, tx + test_m, ty, tx, ty + test_m)
+                fast_move(ser, 0, 0)
+                grbl_wait_idle(ser)
+                test_n += 1
+                ok = input("Did the pen mark the paper? [Y/n] or enter new Z value: ").strip()
+                if ok.lower() in ('', 'y', 'yes'):
+                    break
                 try:
-                    z_down = float(z_input)
+                    z_down = float(ok)
                 except ValueError:
-                    print("Not a number, keeping previous value.")
+                    pass  # typed 'n' — loop re-prompts
 
-            # Draw test mark in top-left corner margin
-            test_m = 2.0
-            tx = 1 + (test_n % 2) * 5
-            ty = 1 + (test_n // 2) * 5
-            print(f"Z_DOWN={z_down} — drawing test mark...")
-            draw_line(ser, z_down, tx, ty, tx + test_m, ty + test_m)
-            draw_line(ser, z_down, tx + test_m, ty, tx, ty + test_m)
-            fast_move(ser, 0, 0)
-            grbl_wait_idle(ser)
-            test_n += 1
-            ok = input("Did the pen mark the paper? [Y/n] or enter new Z value: ").strip()
-            if ok.lower() in ('', 'y', 'yes'):
-                break
-            try:
-                z_down = float(ok)
-            except ValueError:
-                pass  # typed 'n' — loop re-prompts
-
-        print(f"\nZ_DOWN confirmed: {z_down} mm")
-        input("Press Enter to draw the grid...")
-        draw_grid(ser, z_down)
+            print(f"\nZ_DOWN confirmed: {z_down} mm")
+            input("Press Enter to draw the grid...")
+        draw_grid(ser, z_down, cheerup=args.cheerup)
 
         # Game loop
         board = make_board()
         history = []  # list of (row, col, player) in order
 
         # Who goes first?
-        first = input("Do you want to go first? [Y/n]: ").strip().lower()
-        ai_first = first in ('n', 'no')
+        if auto_yes:
+            print("(-y) Defaulting: you go first.")
+            ai_first = False
+        else:
+            first = input("Do you want to go first? [Y/n]: ").strip().lower()
+            ai_first = first in ('n', 'no')
 
         if ai_first:
             # AI opens
@@ -855,7 +878,10 @@ def main():
             draw_x(ser, z_down, ai_r, ai_c)
             print("Done.")
             print_board(board)
-            input("Your turn! Press Enter when ready...")
+            if auto_yes:
+                print("(-y) Skipping ready confirm.")
+            else:
+                input("Your turn! Press Enter when ready...")
         else:
             print_board(board)
 
