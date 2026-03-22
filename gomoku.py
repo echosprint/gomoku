@@ -529,8 +529,9 @@ def is_full(board) -> bool:
 
 # ─── AI (minimax with alpha-beta pruning) ───────────────────────
 
-AI_DEPTH = 4          # search depth (plies)
-MAX_CANDIDATES = 15   # max moves to consider per level
+AI_DEPTH = 8          # search depth (plies)
+MAX_CANDIDATES = 12   # max moves to consider per level
+AI_TIME_LIMIT = 15.0  # seconds — skip next depth if predicted to exceed
 
 DIRECTIONS = [(0, 1), (1, 0), (1, 1), (1, -1)]
 
@@ -541,27 +542,27 @@ def _line_score(count: int, open_ends: int) -> int:
         return 1000000
     if count == 4:
         if open_ends == 2:
-            return 100000   # open five — unstoppable
+            return 100000   # open four — unstoppable
         if open_ends == 1:
-            return 10000    # half-open five — must block
+            return 10000    # half-open four — must block
         return 0
     if count == 3:
         if open_ends == 2:
-            return 5000     # open four — forces response
+            return 5000     # open three — forces response
         if open_ends == 1:
-            return 500      # half-open four
+            return 500      # half-open three
         return 0
     if count == 2:
         if open_ends == 2:
-            return 200      # open three
+            return 200      # open two
         if open_ends == 1:
-            return 30       # half-open three
+            return 30       # half-open two
         return 0
     if count == 1:
         if open_ends == 2:
-            return 20       # open two
+            return 20       # open one (potential)
         if open_ends == 1:
-            return 5        # half-open two
+            return 5
         return 0
     return 0
 
@@ -592,12 +593,37 @@ def _scan_line(board, row: int, col: int, dr: int, dc: int, player: str):
     return count, open_ends
 
 
+def _check_win_at(board, row: int, col: int, player: str) -> bool:
+    """Check if `player` has 5+ in a row through (row, col). Fast."""
+    for dr, dc in DIRECTIONS:
+        count = 1
+        r, c = row + dr, col + dc
+        while 0 <= r < GRID_N and 0 <= c < GRID_N and board[r][c] == player:
+            count += 1
+            r += dr
+            c += dc
+        r, c = row - dr, col - dc
+        while 0 <= r < GRID_N and 0 <= c < GRID_N and board[r][c] == player:
+            count += 1
+            r -= dr
+            c -= dc
+        if count >= 5:
+            return True
+    return False
+
+
 def _evaluate_board(board) -> int:
-    """Static evaluation of the full board from AI ('X') perspective.
-    Positive = good for AI, negative = good for user."""
+    """Static evaluation from AI ('X') perspective.
+
+    Scores each line pattern, then adds large bonuses for double threats
+    (e.g. two open-threes = forced win since opponent can only block one).
+    """
     score = 0
     visited_x = set()
     visited_o = set()
+    # Threat counters per player: [open_4, half_open_4, open_3]
+    threats_x = [0, 0, 0]
+    threats_o = [0, 0, 0]
 
     for i in range(GRID_N):
         for j in range(GRID_N):
@@ -605,6 +631,7 @@ def _evaluate_board(board) -> int:
                 continue
             player = board[i][j]
             visited = visited_x if player == 'X' else visited_o
+            threats = threats_x if player == 'X' else threats_o
             for dr, dc in DIRECTIONS:
                 key = (i, j, dr, dc)
                 if key in visited:
@@ -622,31 +649,31 @@ def _evaluate_board(board) -> int:
                     r -= dr
                     c -= dc
 
+                # Track threats for double-threat bonus
+                if count == 4 and open_ends == 2:
+                    threats[0] += 1
+                elif count == 4 and open_ends == 1:
+                    threats[1] += 1
+                elif count == 3 and open_ends == 2:
+                    threats[2] += 1
+
                 s = _line_score(count, open_ends)
                 if player == 'X':
                     score += s
                 else:
                     score -= s
 
+    # Double-threat bonuses — opponent can only block one at a time
+    for threats, sign in [(threats_x, 1), (threats_o, -1)]:
+        open_4, half_open_4, open_3 = threats
+        if open_4 >= 1:
+            score += sign * 90000    # open four is nearly a win
+        if open_3 >= 2:
+            score += sign * 50000    # two open threes = forced win
+        if (open_4 + half_open_4) >= 1 and open_3 >= 1:
+            score += sign * 40000    # four + open three = very strong
+
     return score
-
-
-def _has_winner(board, player: str) -> bool:
-    """Quick check: does `player` have 5+ in a row anywhere?"""
-    for i in range(GRID_N):
-        for j in range(GRID_N):
-            if board[i][j] != player:
-                continue
-            for dr, dc in DIRECTIONS:
-                count = 1
-                r, c = i + dr, j + dc
-                while 0 <= r < GRID_N and 0 <= c < GRID_N and board[r][c] == player:
-                    count += 1
-                    r += dr
-                    c += dc
-                if count >= 5:
-                    return True
-    return False
 
 
 def _get_candidates(board) -> list[tuple[int, int]]:
@@ -682,14 +709,18 @@ def _quick_score(board, row: int, col: int) -> int:
 
 
 def _minimax(board, depth: int, alpha: int, beta: int,
-             is_maximizing: bool) -> int:
+             is_maximizing: bool, last_row: int, last_col: int) -> int:
     """Minimax with alpha-beta pruning.
-    Maximizing = AI ('X') turn, minimizing = user ('O') turn."""
-    # Terminal checks
-    if _has_winner(board, 'X'):
-        return 1000000 + depth   # prefer faster wins
-    if _has_winner(board, 'O'):
-        return -1000000 - depth  # prefer slower losses
+    Maximizing = AI ('X') turn, minimizing = user ('O') turn.
+    last_row/last_col = the move that led to this state (for fast win check).
+    """
+    # Terminal checks — only need to check around the last move
+    last_player = board[last_row][last_col]
+    if last_player and _check_win_at(board, last_row, last_col, last_player):
+        if last_player == 'X':
+            return 1000000 + depth   # prefer faster wins
+        else:
+            return -1000000 - depth  # prefer slower losses
     if depth == 0:
         return _evaluate_board(board)
 
@@ -706,7 +737,7 @@ def _minimax(board, depth: int, alpha: int, beta: int,
         max_eval = -10000000
         for r, c in candidates:
             board[r][c] = 'X'
-            val = _minimax(board, depth - 1, alpha, beta, False)
+            val = _minimax(board, depth - 1, alpha, beta, False, r, c)
             board[r][c] = None
             max_eval = max(max_eval, val)
             alpha = max(alpha, val)
@@ -717,7 +748,7 @@ def _minimax(board, depth: int, alpha: int, beta: int,
         min_eval = 10000000
         for r, c in candidates:
             board[r][c] = 'O'
-            val = _minimax(board, depth - 1, alpha, beta, True)
+            val = _minimax(board, depth - 1, alpha, beta, True, r, c)
             board[r][c] = None
             min_eval = min(min_eval, val)
             beta = min(beta, val)
@@ -727,7 +758,12 @@ def _minimax(board, depth: int, alpha: int, beta: int,
 
 
 def ai_move(board) -> tuple[int, int]:
-    """Pick the best move for AI ('X') using minimax + alpha-beta."""
+    """Pick the best move for AI ('X') using iterative deepening + alpha-beta.
+
+    Searches depth 2, 4, 6, 8 ... up to AI_DEPTH, stopping early if the
+    time limit is reached.  Each deeper search reuses move ordering from
+    the previous iteration for better pruning.
+    """
     candidates = _get_candidates(board)
     if len(candidates) == 1:
         return candidates[0]
@@ -735,32 +771,54 @@ def ai_move(board) -> tuple[int, int]:
     # Check for immediate wins or must-blocks first
     for r, c in candidates:
         board[r][c] = 'X'
-        if _has_winner(board, 'X'):
+        if _check_win_at(board, r, c, 'X'):
             board[r][c] = None
             return (r, c)  # take the win
         board[r][c] = None
     for r, c in candidates:
         board[r][c] = 'O'
-        if _has_winner(board, 'O'):
+        if _check_win_at(board, r, c, 'O'):
             board[r][c] = None
             return (r, c)  # block the win
         board[r][c] = None
 
-    # Order and limit candidates
+    # Initial ordering and limit
     candidates.sort(key=lambda pos: _quick_score(board, pos[0], pos[1]),
                     reverse=True)
     candidates = candidates[:MAX_CANDIDATES]
 
-    best_score = -10000000
     best_pos = candidates[0]
+    start_time = time.time()
 
-    for r, c in candidates:
-        board[r][c] = 'X'
-        score = _minimax(board, AI_DEPTH - 1, -10000000, 10000000, False)
-        board[r][c] = None
-        if score > best_score:
-            best_score = score
-            best_pos = (r, c)
+    # Iterative deepening: 2, 4, 6, ... up to AI_DEPTH
+    for depth in range(2, AI_DEPTH + 1, 2):
+        elapsed = time.time() - start_time
+        if elapsed > AI_TIME_LIMIT:
+            break
+        # Depth N+2 typically takes ~10× longer than depth N.
+        # Skip if the previous iteration already used a significant chunk.
+        if depth > 4 and elapsed * 10 > AI_TIME_LIMIT:
+            break
+
+        scored = []
+        for r, c in candidates:
+            board[r][c] = 'X'
+            score = _minimax(board, depth - 1, -10000000, 10000000, False, r, c)
+            board[r][c] = None
+            scored.append((score, r, c))
+
+        scored.sort(reverse=True)
+        best_pos = (scored[0][1], scored[0][2])
+        # Reorder candidates by this depth's scores for next iteration
+        candidates = [(r, c) for _, r, c in scored]
+
+        elapsed = time.time() - start_time
+        print(f"  depth {depth}: best={chr(ord('A')+best_pos[0])}{best_pos[1]} "
+              f"({elapsed:.1f}s)", flush=True)
+
+        # Early exit if we found a forced win
+        if scored[0][0] >= 900000:
+            break
 
     return best_pos
 
