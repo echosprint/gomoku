@@ -55,6 +55,10 @@ STROKE_FONT = {
     'H': [[(0, 0), (0, 6)], [(4, 0), (4, 6)], [(0, 3), (4, 3)]],
     'I': [[(1, 0), (3, 0)], [(2, 0), (2, 6)], [(1, 6), (3, 6)]],
     'J': [[(1, 0), (4, 0)], [(3, 0), (3, 5), (2, 6), (1, 5)]],
+    'Q': [[(1, 0), (3, 0), (4, 1), (4, 4), (3, 5), (3.5, 6)], [(3, 5), (1, 5), (0, 4), (0, 1), (1, 0)], [(2.5, 4), (4, 6)]],
+    'U': [[(0, 0), (0, 5), (1, 6), (3, 6), (4, 5), (4, 0)]],
+    'W': [[(0, 0), (1, 6), (2, 3), (3, 6), (4, 0)]],
+    'Z': [[(0, 0), (4, 0), (0, 6), (4, 6)]],
     '0': [[(1, 0), (3, 0), (4, 1), (4, 5), (3, 6), (1, 6), (0, 5), (0, 1), (1, 0)]],
     '1': [[(1, 1), (2, 0), (2, 6)], [(1, 6), (3, 6)]],
     '2': [[(0, 1), (1, 0), (3, 0), (4, 1), (4, 2), (0, 6), (4, 6)]],
@@ -364,6 +368,24 @@ def draw_grid(ser: serial.Serial, z_down: float, cheerup: bool = False):
         label_x = GRID_OX + j * CELL + (CELL - CHAR_W) / 2
         label_y = GRID_OY - CHAR_H - 2
         draw_char(ser, z_down, char, label_x, label_y)
+
+    # Title "WU ZI QI" centered above the column labels
+    print(f"\r  Drawing title...", end="", flush=True)
+    title = "WU ZI QI"
+    title_gap = 2.0  # gap between characters
+    # Count non-space chars for width calc
+    n_chars = sum(1 for ch in title if ch != ' ')
+    n_spaces = sum(1 for ch in title if ch == ' ')
+    title_width = n_chars * CHAR_W + (n_chars - 1) * title_gap + n_spaces * (title_gap + 2)
+    title_x = GRID_OX + (GRID_SIZE - title_width) / 2
+    title_y = GRID_OY - CHAR_H - 2 - CHAR_H - 3  # above column labels
+    x = title_x
+    for ch in title:
+        if ch == ' ':
+            x += title_gap + 2
+            continue
+        draw_char(ser, z_down, ch, x, title_y)
+        x += CHAR_W + title_gap
 
     print()  # newline after progress
 
